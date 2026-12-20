@@ -1014,81 +1014,63 @@ class GraphRecord:
         edges: Optional[MultipleEdgeSelection] = None,
         weight: ProjectionWeight = "count",
     ) -> GraphRecord:
-        """Links the nodes that share a `via` neighbor.
+        """Links every two nodes that share a neighbor.
 
-        Without `target`, the `source` nodes are linked with each other. This is
-        the one-mode projection of a two-mode graph: with users as `source` and
-        products as `via`, two users are linked when they are connected to the
-        same product. Every two linked nodes get one edge, which points from the
-        node that comes first in the GraphRecord to the one that comes later.
+        Two `source` nodes are linked when both are connected to the same `via`
+        node. With users as `source` and products as `via`, this links the users
+        who bought the same product.
 
-        With `target`, every `source` node is linked to the `target` nodes it
-        shares a `via` neighbor with, and the edge points from the `source` node
-        to the `target` node. Two nodes that are in both selections get an edge
-        in each direction. No node is linked to itself.
-
-        Every link becomes one edge in the group `into`, carrying the attributes
-        `weight` and `shared`, the number of `via` neighbors the two nodes have
-        in common. Projections can be chained, because the edges of one can be
-        the `edges` of the next.
-
-        An edge counts as a connection in either direction, and parallel edges
-        count once. With `edges`, only the selected edges count.
-
-        The weight is "count", the number of shared neighbors, or "jaccard", that
-        number divided by the number of `via` neighbors either node has. It can
-        also be a function that receives four numbers: the shared neighbors, the
-        `via` neighbors of the source node, the `via` neighbors of the target node,
-        and the size of `via`. The function returns the weight, or None to leave
-        the two nodes unlinked.
+        Each link becomes an edge in the group `into`. Its attribute `shared` is
+        the number of `via` neighbors the two nodes have in common.
 
         Args:
-            source (MultipleNodeSelection): The nodes that links start from.
-            via (MultipleNodeSelection): The nodes that links are made through.
-            into (SingleGroupSelection): The group the new edges are added in. It
-                is created if it does not exist.
-            target (Optional[MultipleNodeSelection], optional): The nodes that
-                links end at. Defaults to None, which links the `source` nodes
-                with each other.
+            source (MultipleNodeSelection): The nodes to link.
+            via (MultipleNodeSelection): The neighbors that linked nodes share.
+            into (SingleGroupSelection): The group of the new edges. It is
+                created if it does not exist.
+            target (Optional[MultipleNodeSelection], optional): Other nodes to
+                link the `source` nodes to, with edges from `source` to `target`.
+                Defaults to None, which links the `source` nodes to each other.
             edges (Optional[MultipleEdgeSelection], optional): The edges that
-                count as connections. Defaults to None, which counts all edges.
-            weight (ProjectionWeight, optional): The measure stored as the weight
-                of a link. Defaults to "count".
+                count as connections, in either direction. Defaults to None,
+                which counts every edge.
+            weight (ProjectionWeight, optional): The attribute `weight` of a
+                link: "count" for the number of shared neighbors, "jaccard" for
+                their share of all `via` neighbors of the two nodes, or a
+                function. Defaults to "count".
 
         Returns:
-            GraphRecord: A GraphRecord containing the added edges.
+            GraphRecord: A GraphRecord with the added edges.
 
         Examples:
             Link the users who bought the same product.
 
-            >>> bought = [("ann", "pen", {}), ("bob", "pen", {})]
             >>> record = (
             ...     GraphRecord()
             ...     .add_nodes_in_group([("ann", {}), ("bob", {})], "users")
             ...     .add_nodes_in_group([("pen", {})], "products")
             ...     .add_nodes_in_group([("office", {})], "categories")
-            ...     .add_edges_in_group(bought, "bought")
-            ...     .add_edges_in_group([("pen", "office", {})], "listed_in")
+            ...     .add_edges([("ann", "pen", {}), ("bob", "pen", {})])
+            ...     .add_edges([("pen", "office", {})])
             ... )
-            >>> projected = record.project(
+            >>> linked = record.project(
             ...     source=nodes().in_group("users"),
             ...     via=nodes().in_group("products"),
-            ...     edges=edges().in_group("bought"),
             ...     into="bought_the_same",
             ... )
-            >>> edge = projected.edge(projected.group("bought_the_same").edges()[0])
+            >>> edge = linked.edge(linked.group("bought_the_same").edges()[0])
             >>> edge.source(), edge.target(), edge.attribute("shared")
             ('ann', 'bob', 1)
 
-            Link every user to the categories of the products they bought.
+            Link the users to the categories of the products they bought.
 
-            >>> projected = record.project(
+            >>> linked = record.project(
             ...     source=nodes().in_group("users"),
             ...     target=nodes().in_group("categories"),
             ...     via=nodes().in_group("products"),
             ...     into="interested_in",
             ... )
-            >>> edge = projected.edge(projected.group("interested_in").edges()[0])
+            >>> edge = linked.edge(linked.group("interested_in").edges()[0])
             >>> edge.source(), edge.target()
             ('ann', 'office')
         """
