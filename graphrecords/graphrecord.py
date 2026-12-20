@@ -7,7 +7,9 @@ returns the new GraphRecord that carries the change.
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from enum import Enum, auto
+from itertools import combinations, product
 from typing import (
     TYPE_CHECKING,
     Dict,
@@ -16,6 +18,7 @@ from typing import (
     List,
     Optional,
     Protocol,
+    Set,
     Tuple,
     TypeVar,
     Union,
@@ -67,6 +70,7 @@ if TYPE_CHECKING:
         NodeIndex,
         NodeSource,
         PluginName,
+        ProjectionWeight,
         SingleGroupSelection,
         SingleNodeSelection,
         Value,
@@ -928,6 +932,210 @@ class GraphRecord:
                 attributes,
                 self._unwrap_single_selection(group_index),
             )
+        )
+
+    @staticmethod
+    def _projection_measure(
+        weight: ProjectionWeight,
+    ) -> Callable[[int, int, int, int], Optional[Value]]:
+        """Resolves the weight of a projection to the function that computes it.
+
+        Args:
+            weight (ProjectionWeight): The name of a built-in measure, or a function
+                that is returned unchanged.
+
+        Returns:
+            Callable[[int, int, int, int], Optional[Value]]: The function that
+                computes the weight of one link.
+
+        Raises:
+            ValueError: If the weight is a name other than "count" or "jaccard".
+        """
+        if callable(weight):
+            return weight
+        if weight == "count":
+            return lambda shared, _source_total, _target_total, _via_total: shared
+        if weight == "jaccard":
+            return lambda shared, source_total, target_total, _via_total: (
+                shared / (source_total + target_total - shared)
+            )
+
+        msg = f'Unknown projection weight "{weight}", expected "count" or "jaccard"'
+        raise ValueError(msg)
+
+    def _projection_reach(
+        self, node_indices: List[NodeIndex], via_indices: Set[NodeIndex]
+    ) -> Dict[NodeIndex, List[NodeIndex]]:
+        """Finds the `via` neighbors of the nodes that a projection links.
+
+        Args:
+            node_indices (List[NodeIndex]): The nodes to find the neighbors of.
+            via_indices (Set[NodeIndex]): The nodes that links are made through.
+
+        Returns:
+            Dict[NodeIndex, List[NodeIndex]]: The `via` neighbors of every node.
+        """
+        return {
+            node_index: [
+                neighbor
+                for neighbor in self.node(node_index).neighbors()
+                if neighbor in via_indices
+            ]
+            for node_index in node_indices
+        }
+
+    @staticmethod
+    def _projection_linked(
+        reached: Dict[NodeIndex, List[NodeIndex]],
+    ) -> Dict[NodeIndex, List[NodeIndex]]:
+        """Turns the `via` neighbors of nodes into the nodes of each `via` node.
+
+        Args:
+            reached (Dict[NodeIndex, List[NodeIndex]]): The `via` neighbors of
+                every node.
+
+        Returns:
+            Dict[NodeIndex, List[NodeIndex]]: The nodes connected to every `via`
+                node.
+        """
+        linked: Dict[NodeIndex, List[NodeIndex]] = defaultdict(list)
+        for node_index, via_neighbors in reached.items():
+            for via_index in via_neighbors:
+                linked[via_index].append(node_index)
+
+        return linked
+
+    def project(
+        self,
+        source: MultipleNodeSelection,
+        via: MultipleNodeSelection,
+        into: SingleGroupSelection,
+        target: Optional[MultipleNodeSelection] = None,
+        edges: Optional[MultipleEdgeSelection] = None,
+        weight: ProjectionWeight = "count",
+    ) -> GraphRecord:
+        """Links the nodes that share a `via` neighbor.
+
+        Without `target`, the `source` nodes are linked with each other. This is
+        the one-mode projection of a two-mode graph: with users as `source` and
+        products as `via`, two users are linked when they are connected to the
+        same product. Every two linked nodes get one edge, which points from the
+        node that comes first in the GraphRecord to the one that comes later.
+
+        With `target`, every `source` node is linked to the `target` nodes it
+        shares a `via` neighbor with, and the edge points from the `source` node
+        to the `target` node. Two nodes that are in both selections get an edge
+        in each direction. No node is linked to itself.
+
+        Every link becomes one edge in the group `into`, carrying the attributes
+        `weight` and `shared`, the number of `via` neighbors the two nodes have
+        in common. Projections can be chained, because the edges of one can be
+        the `edges` of the next.
+
+        An edge counts as a connection in either direction, and parallel edges
+        count once. With `edges`, only the selected edges count.
+
+        The weight is "count", the number of shared neighbors, or "jaccard", that
+        number divided by the number of `via` neighbors either node has. It can
+        also be a function that receives four numbers: the shared neighbors, the
+        `via` neighbors of the source node, the `via` neighbors of the target node,
+        and the size of `via`. The function returns the weight, or None to leave
+        the two nodes unlinked.
+
+        Args:
+            source (MultipleNodeSelection): The nodes that links start from.
+            via (MultipleNodeSelection): The nodes that links are made through.
+            into (SingleGroupSelection): The group the new edges are added in. It
+                is created if it does not exist.
+            target (Optional[MultipleNodeSelection], optional): The nodes that
+                links end at. Defaults to None, which links the `source` nodes
+                with each other.
+            edges (Optional[MultipleEdgeSelection], optional): The edges that
+                count as connections. Defaults to None, which counts all edges.
+            weight (ProjectionWeight, optional): The measure stored as the weight
+                of a link. Defaults to "count".
+
+        Returns:
+            GraphRecord: A GraphRecord containing the added edges.
+
+        Examples:
+            Link the users who bought the same product.
+
+            >>> bought = [("ann", "pen", {}), ("bob", "pen", {})]
+            >>> record = (
+            ...     GraphRecord()
+            ...     .add_nodes_in_group([("ann", {}), ("bob", {})], "users")
+            ...     .add_nodes_in_group([("pen", {})], "products")
+            ...     .add_nodes_in_group([("office", {})], "categories")
+            ...     .add_edges_in_group(bought, "bought")
+            ...     .add_edges_in_group([("pen", "office", {})], "listed_in")
+            ... )
+            >>> projected = record.project(
+            ...     source=nodes().in_group("users"),
+            ...     via=nodes().in_group("products"),
+            ...     edges=edges().in_group("bought"),
+            ...     into="bought_the_same",
+            ... )
+            >>> edge = projected.edge(projected.group("bought_the_same").edges()[0])
+            >>> edge.source(), edge.target(), edge.attribute("shared")
+            ('ann', 'bob', 1)
+
+            Link every user to the categories of the products they bought.
+
+            >>> projected = record.project(
+            ...     source=nodes().in_group("users"),
+            ...     target=nodes().in_group("categories"),
+            ...     via=nodes().in_group("products"),
+            ...     into="interested_in",
+            ... )
+            >>> edge = projected.edge(projected.group("interested_in").edges()[0])
+            >>> edge.source(), edge.target()
+            ('ann', 'office')
+        """
+        measure = self._projection_measure(weight)
+        connected = self if edges is None else self.keep_edges(edges)
+        via_indices = set(self.keep_nodes(via).node_indices())
+        source_reached = connected._projection_reach(
+            self.keep_nodes(source).node_indices(), via_indices
+        )
+        source_linked = self._projection_linked(source_reached)
+
+        if target is None:
+            target_reached = source_reached
+            shared = Counter(
+                pair
+                for linked_sources in source_linked.values()
+                for pair in combinations(linked_sources, 2)
+            )
+        else:
+            target_reached = connected._projection_reach(
+                self.keep_nodes(target).node_indices(), via_indices
+            )
+            target_linked = self._projection_linked(target_reached)
+            shared = Counter(
+                (source_index, target_index)
+                for via_index, linked_sources in source_linked.items()
+                for source_index, target_index in product(
+                    linked_sources, target_linked.get(via_index, [])
+                )
+                if source_index != target_index
+            )
+
+        return self.add_edges_in_group(
+            [
+                (source_index, target_index, {"weight": value, "shared": count})
+                for (source_index, target_index), count in shared.items()
+                if (
+                    value := measure(
+                        count,
+                        len(source_reached[source_index]),
+                        len(target_reached[target_index]),
+                        len(via_indices),
+                    )
+                )
+                is not None
+            ],
+            into,
         )
 
     def remove_nodes(self, node_indices: MultipleNodeSelection) -> GraphRecord:

@@ -148,6 +148,39 @@ Every operation is checked twice: the type checker rejects operations that do no
 
 The result of `evaluate()` is consumed by iterating it once. Evaluate again for a fresh result, or collect into a list first.
 
+## Projecting
+
+A projection links every two nodes that share a neighbor. Here, two users are linked when they bought the same product:
+
+```python
+projected = record.project(
+    source=gr.nodes().in_group("users"),
+    via=gr.nodes().in_group("products"),
+    into="bought_the_same",
+)
+
+link = projected.edge(projected.group("bought_the_same").edges()[0])
+link.source(), link.target()  # ('alice', 'bob')
+link.attribute("shared")  # 1
+```
+
+Each link is an ordinary edge in the group `bought_the_same`, with the attributes `weight` and `shared`. The weight is the number of shared neighbors; pass `weight="jaccard"` for a similarity between 0 and 1, or a function to compute your own measure.
+
+Two more selections refine a projection. `edges` picks the edges that count as connections. `target` links the `source` nodes to another selection of nodes, and the new edges point from `source` to `target`:
+
+```python
+similar = record.project(
+    source="alice",
+    target=gr.nodes().in_group("users"),
+    via=gr.nodes().in_group("products"),
+    edges=gr.edges().in_group("purchases"),
+    into="buys_like_alice",
+)
+
+link = similar.edge(similar.group("buys_like_alice").edges()[0])
+link.source(), link.target()  # ('alice', 'bob')
+```
+
 ## Schema
 
 Schemas define what attributes are allowed and their types.

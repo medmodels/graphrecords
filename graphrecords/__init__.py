@@ -139,6 +139,7 @@ from graphrecords.types import (
     NodeIndex,
     NodeSource,
     PluginName,
+    ProjectionWeight,
     Value,
 )
 
@@ -233,6 +234,7 @@ __all__ = [
     "Plugin",
     "PluginName",
     "PolarsFrames",
+    "ProjectionWeight",
     "QueryError",
     "Raise",
     "RaisedFailuresError",

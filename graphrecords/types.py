@@ -10,6 +10,8 @@ from typing import (
     Callable,
     Dict,
     Iterable,
+    Literal,
+    Optional,
     Tuple,
     TypeAlias,
     Union,
@@ -269,6 +271,15 @@ EdgeSource: TypeAlias = Union[
     "Tuple[pl.DataFrame, str, str]",
     "Tuple[ArrowStream, str, str]",
     "EdgeCollector",
+]
+
+#: A type alias for the weight of a projected link: the name of a built-in measure, or
+#: a function. The function receives the number of shared neighbors, the neighbors of
+#: the source node, the neighbors of the target node and the number of nodes links
+#: are made through. It returns the weight, or None to leave the two nodes unlinked.
+ProjectionWeight: TypeAlias = Union[
+    Literal["count", "jaccard"],
+    Callable[[int, int, int, int], Optional[Value]],
 ]
 
 #: A type alias for a query selecting exactly one node.
