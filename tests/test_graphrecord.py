@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import List, Optional, Tuple, cast
+from typing import List, Literal, Optional, Tuple, cast
 
 import polars as pl
 import pytest
@@ -41,7 +41,7 @@ from graphrecords.graphrecord import (
     Writer,
 )
 from graphrecords.querying import Series
-from graphrecords.types import Attributes, EdgeIndex, NodeIndex, Value
+from graphrecords.types import Attributes, EdgeIndex, GroupIndex, NodeIndex, Value
 
 
 def create_nodes() -> List[Tuple[NodeIndex, Attributes]]:
@@ -50,6 +50,46 @@ def create_nodes() -> List[Tuple[NodeIndex, Attributes]]:
         ("1", {"amet": "consectetur"}),
         ("2", {"lorem": "adipiscing"}),
         ("3", {}),
+    ]
+
+
+def create_shop_graphrecord() -> GraphRecord:
+    return (
+        GraphRecord()
+        .add_nodes_in_group(
+            [("alice", {}), ("bob", {}), ("carol", {}), ("dave", {})], "users"
+        )
+        .add_nodes_in_group([("widget", {}), ("gadget", {}), ("gizmo", {})], "products")
+        .add_nodes([("berlin", {}), (0, {})])
+        .add_edges(
+            [
+                ("alice", "widget", {}),
+                ("alice", "gadget", {}),
+                ("alice", "gadget", {}),
+                ("gadget", "bob", {}),
+                ("bob", "gizmo", {}),
+                ("carol", "gadget", {}),
+                ("carol", "gizmo", {}),
+                ("alice", "berlin", {}),
+                (0, "berlin", {}),
+            ]
+        )
+    )
+
+
+def projected_links(
+    record: GraphRecord, group: GroupIndex
+) -> List[Tuple[NodeIndex, NodeIndex, Value, Value]]:
+    links = [record.edge(edge_index) for edge_index in record.group(group).edges()]
+
+    return [
+        (
+            link.source(),
+            link.target(),
+            link.attribute("weight"),
+            link.attribute("shared"),
+        )
+        for link in links
     ]
 
 
@@ -789,6 +829,218 @@ class TestGraphRecord(unittest.TestCase):
             .edge_count()
             == 1
         )
+
+    def test_project(self) -> None:
+        record = create_shop_graphrecord()
+
+        projected = record.project(
+            nodes().in_group("users"), nodes().in_group("products"), "shared"
+        )
+
+        assert projected_links(projected, "shared") == [
+            ("alice", "bob", 1, 1),
+            ("alice", "carol", 1, 1),
+            ("bob", "carol", 2, 2),
+        ]
+        assert not record.contains_group("shared")
+        assert record.edge_count() == 9
+        assert projected.edge_count() == 12
+
+    def test_project_selections(self) -> None:
+        record = create_shop_graphrecord()
+
+        assert projected_links(
+            record.project(["bob", "carol", 0], ["gadget", "gizmo"], "shared"),
+            "shared",
+        ) == [("bob", "carol", 2, 2)]
+        assert projected_links(
+            record.project(
+                record.nodes().filter(nodes().index().is_in(["alice", "dave", 0])),
+                nodes().index().is_in(["widget", "berlin"]),
+                "shared",
+            ),
+            "shared",
+        ) == [("alice", 0, 1, 1)]
+        assert projected_links(
+            record.project(nodes().in_group("products"), "alice", "shared"),
+            "shared",
+        ) == [("widget", "gadget", 1, 1)]
+
+    def test_project_weight(self) -> None:
+        record = create_shop_graphrecord()
+        users, products = nodes().in_group("users"), nodes().in_group("products")
+
+        assert projected_links(
+            record.project(users, products, "shared", weight="jaccard"), "shared"
+        ) == [
+            ("alice", "bob", 1 / 3, 1),
+            ("alice", "carol", 1 / 3, 1),
+            ("bob", "carol", 1.0, 2),
+        ]
+
+        received: List[Tuple[int, int, int, int]] = []
+
+        def only_strong(
+            shared: int, source_total: int, target_total: int, via_total: int
+        ) -> Optional[Value]:
+            received.append((shared, source_total, target_total, via_total))
+
+            return "strong" if shared > 1 else None
+
+        assert projected_links(
+            record.project(users, products, "shared", weight=only_strong), "shared"
+        ) == [("bob", "carol", "strong", 2)]
+        assert received == [(1, 2, 2, 3), (1, 2, 2, 3), (2, 2, 2, 3)]
+
+    def test_project_into_group(self) -> None:
+        record = create_shop_graphrecord()
+        users = nodes().in_group("users")
+
+        unlinked = record.project(users, "gizmo", "shared").project(
+            users, "widget", "shared"
+        )
+
+        assert projected_links(unlinked, "shared") == [("bob", "carol", 1, 1)]
+        assert projected_links(
+            record.add_group("shared")
+            .project(users, 0, "shared")
+            .project(users, nodes().in_group("products"), "shared"),
+            "shared",
+        ) == [
+            ("alice", "bob", 1, 1),
+            ("alice", "carol", 1, 1),
+            ("bob", "carol", 2, 2),
+        ]
+        assert record.project(users, "widget", "shared").contains_group("shared")
+        assert record.project(users, "widget", "shared").edge_count() == 9
+
+    def test_project_target(self) -> None:
+        record = create_shop_graphrecord()
+        users, products = nodes().in_group("users"), nodes().in_group("products")
+
+        assert (
+            projected_links(
+                record.project(users, "alice", "shared", target=products), "shared"
+            )
+            == []
+        )
+        assert projected_links(
+            record.project(["alice", "dave"], products, "shared", target=users),
+            "shared",
+        ) == [("alice", "bob", 1, 1), ("alice", "carol", 1, 1)]
+        assert projected_links(
+            record.project(
+                ["bob", "carol"], products, "shared", target=["carol", "bob", "alice"]
+            ),
+            "shared",
+        ) == [
+            ("bob", "carol", 2, 2),
+            ("carol", "bob", 2, 2),
+            ("bob", "alice", 1, 1),
+            ("carol", "alice", 1, 1),
+        ]
+        assert projected_links(
+            record.project(products, users, "shared", target=["berlin", 0]), "shared"
+        ) == [("widget", "berlin", 1, 1), ("gadget", "berlin", 1, 1)]
+
+        received: List[Tuple[int, int, int, int]] = []
+
+        def remember(
+            shared: int, source_total: int, target_total: int, via_total: int
+        ) -> Optional[Value]:
+            received.append((shared, source_total, target_total, via_total))
+
+            return shared / source_total
+
+        assert projected_links(
+            record.project(products, users, "shared", target="berlin", weight=remember),
+            "shared",
+        ) == [("widget", "berlin", 1.0, 1), ("gadget", "berlin", 1 / 3, 1)]
+        assert received == [(1, 1, 1, 4), (1, 3, 1, 4)]
+
+    def test_project_edges(self) -> None:
+        record = (
+            GraphRecord()
+            .add_nodes_in_group([("alice", {}), ("bob", {}), ("carol", {})], "users")
+            .add_nodes_in_group([("widget", {}), ("gadget", {})], "products")
+            .add_edges_in_group(
+                [
+                    ("alice", "widget", {"year": 2020}),
+                    ("bob", "widget", {"year": 2021}),
+                ],
+                "bought",
+            )
+            .add_edges_in_group(
+                [("bob", "gadget", {}), ("carol", "gadget", {})], "viewed"
+            )
+        )
+        users, products = nodes().in_group("users"), nodes().in_group("products")
+
+        assert projected_links(record.project(users, products, "shared"), "shared") == [
+            ("alice", "bob", 1, 1),
+            ("bob", "carol", 1, 1),
+        ]
+        assert projected_links(
+            record.project(
+                users,
+                products,
+                "shared",
+                edges=edges().in_group("viewed"),
+                weight="jaccard",
+            ),
+            "shared",
+        ) == [("bob", "carol", 1.0, 1)]
+        bought_since = (
+            record.edges()
+            .filter(edges().in_group("bought"))
+            .filter(edges().attribute("year").greater_than_or_equal_to(2020))
+        )
+
+        assert projected_links(
+            record.project(users, products, "shared", edges=bought_since), "shared"
+        ) == [("alice", "bob", 1, 1)]
+        assert projected_links(
+            record.project(
+                users,
+                products,
+                "shared",
+                edges=record.group("bought").edges(),
+                target=users,
+            ),
+            "shared",
+        ) == [("alice", "bob", 1, 1), ("bob", "alice", 1, 1)]
+
+        chained = record.project(
+            users, products, "bought_the_same", edges=edges().in_group("bought")
+        ).project(
+            "alice",
+            "bob",
+            "reaches",
+            target=products,
+            edges=edges().in_group("bought_the_same").or_(edges().in_group("viewed")),
+        )
+
+        assert projected_links(chained, "reaches") == [("alice", "gadget", 1, 1)]
+
+    def test_invalid_project(self) -> None:
+        record = create_shop_graphrecord()
+
+        with pytest.raises(IndexError, match="Cannot find nodes with indices"):
+            record.project("99", "gadget", "shared")
+
+        with pytest.raises(IndexError, match="Cannot find nodes with indices"):
+            record.project("alice", "99", "shared")
+
+        with pytest.raises(IndexError, match="Cannot find nodes with indices"):
+            record.project("alice", "gadget", "shared", target="99")
+
+        with pytest.raises(ValueError, match='Unknown projection weight "overlap"'):
+            record.project(
+                "alice",
+                "gadget",
+                "shared",
+                weight=cast("Literal['count']", "overlap"),
+            )
 
     def test_remove_nodes(self) -> None:
         record = create_graphrecord()
