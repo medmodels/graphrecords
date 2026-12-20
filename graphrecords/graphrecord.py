@@ -1014,30 +1014,32 @@ class GraphRecord:
         edges: Optional[MultipleEdgeSelection] = None,
         weight: ProjectionWeight = "count",
     ) -> GraphRecord:
-        """Links every two nodes that share a neighbor.
+        """Links the nodes that are connected through a common neighbor.
 
-        Two `source` nodes are linked when both are connected to the same `via`
-        node. With users as `source` and products as `via`, this links the users
-        who bought the same product.
+        A `source` node and a `target` node are linked when both are connected
+        to the same `via` node. Each link becomes an edge from the `source` node
+        to the `target` node in the group `into`. Its attribute `shared` is the
+        number of `via` nodes the two are both connected to.
 
-        Each link becomes an edge in the group `into`. Its attribute `shared` is
-        the number of `via` neighbors the two nodes have in common.
+        Without `target`, the `source` nodes are linked to each other. With users
+        as `source` and products as `via`, this links the users who bought the
+        same product.
 
         Args:
-            source (MultipleNodeSelection): The nodes to link.
-            via (MultipleNodeSelection): The neighbors that linked nodes share.
+            source (MultipleNodeSelection): The nodes that links start from.
+            via (MultipleNodeSelection): The nodes that links are made through.
             into (SingleGroupSelection): The group of the new edges. It is
                 created if it does not exist.
-            target (Optional[MultipleNodeSelection], optional): Other nodes to
-                link the `source` nodes to, with edges from `source` to `target`.
-                Defaults to None, which links the `source` nodes to each other.
+            target (Optional[MultipleNodeSelection], optional): The nodes that
+                links end at. Defaults to None, which links the `source` nodes
+                to each other, with one edge for every two nodes.
             edges (Optional[MultipleEdgeSelection], optional): The edges that
                 count as connections, in either direction. Defaults to None,
                 which counts every edge.
             weight (ProjectionWeight, optional): The attribute `weight` of a
-                link: "count" for the number of shared neighbors, "jaccard" for
-                their share of all `via` neighbors of the two nodes, or a
-                function. Defaults to "count".
+                link: "count" for the number of shared `via` nodes, "jaccard"
+                for their share of all `via` nodes either node is connected to,
+                or a function. Defaults to "count".
 
         Returns:
             GraphRecord: A GraphRecord with the added edges.
